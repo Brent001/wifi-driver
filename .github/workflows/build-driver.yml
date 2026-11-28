@@ -38,10 +38,9 @@ jobs:
         run: |
           set -euxo pipefail
           if [ -s kernel-metadata/primeos-config.gz ]; then
-            echo "Using the complete recovered PrimeOS config."
             gzip -dc kernel-metadata/primeos-config.gz > kernel/.config
           else
-            echo "::warning::The full /proc/config.gz is not committed. Using the recovered PrimeOS build-critical config fragment over i386_defconfig; resulting modules are candidate builds, not exact-kernel verified."
+            echo "::warning::Using recovered build-critical config fragment over i386_defconfig; candidate build only."
             make -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' i386_defconfig
             kernel/scripts/kconfig/merge_config.sh -m -O kernel kernel/.config kernel-metadata/primeos-config.fragment
           fi
@@ -53,7 +52,6 @@ jobs:
           make -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' LOCALVERSION=+ prepare modules_prepare
           cp kernel-metadata/Module.symvers kernel/Module.symvers
           KREL="$(make -s -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' LOCALVERSION=+ kernelrelease)"
-          echo "Kernel release built for: $KREL"
           test "$KREL" = "4.9.194-primeos+"
           echo "KERNEL_RELEASE=$KREL" >> "$GITHUB_ENV"
 
@@ -62,9 +60,10 @@ jobs:
           git clone https://github.com/lzwjava/aic8000.git aic8800-driver
           git -C aic8800-driver checkout 2a995e3e01ddadb80e978ddf8558bbd406d0ef89
 
-      - name: Set Android firmware directory in the driver
+      - name: Adapt AIC8800 source to Linux 4.9 APIs
         shell: bash
         run: |
+          set -euxo pipefail
           python3 - <<'PY'
           from pathlib import Path
           p = Path('aic8800-driver/drivers/aic8800/aic8800_fdrv/rwnx_main.c')
@@ -72,8 +71,27 @@ jobs:
           old = 'char aic_fw_path[200];'
           new = 'char aic_fw_path[200] = "/system/etc/firmware";'
           if old not in s:
-              raise SystemExit('Could not find aic_fw_path declaration; refusing to guess a firmware path')
+              raise SystemExit('Could not find aic_fw_path declaration')
           p.write_text(s.replace(old, new, 1))
+
+          p = Path('aic8800-driver/drivers/aic8800/aic8800_fdrv/rwnx_rx.c')
+          s = p.read_text()
+          replacements = [
+              ('RWNX_VIF_TYPE(rwnx_vif), 0, NULL, NULL, false);',
+               'RWNX_VIF_TYPE(rwnx_vif), 0, NULL, NULL);'),
+              ('timer_delete_sync(', 'del_timer_sync('),
+              ('timer_delete(', 'del_timer('),
+              ('in_hardirq()', 'in_irq()'),
+              ('cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, -1, GFP_ATOMIC);',
+               'cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, GFP_ATOMIC);'),
+              ('cfg80211_rx_unexpected_4addr_frame(rwnx_vif->ndev,\n                                                       sta->mac_addr, -1, GFP_ATOMIC);',
+               'cfg80211_rx_unexpected_4addr_frame(rwnx_vif->ndev,\n                                                       sta->mac_addr, GFP_ATOMIC);'),
+          ]
+          for old, new in replacements:
+              if old not in s:
+                  raise SystemExit('Expected Linux 4.9 compatibility pattern not found: ' + old)
+              s = s.replace(old, new)
+          p.write_text(s)
           PY
 
       - name: Build AIC8800 kernel modules
@@ -87,7 +105,6 @@ jobs:
           for module in \
             aic8800-driver/drivers/aic8800/aic_load_fw/aic_load_fw.ko \
             aic8800-driver/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko; do
-            echo "=== $module ==="
             modinfo "$module"
             vermagic="$(modinfo -F vermagic "$module")"
             case "$vermagic" in
@@ -121,20 +138,18 @@ jobs:
           if [ -s kernel-metadata/primeos-config.gz ]; then
             CONFIG_STATUS="Complete recovered /proc/config.gz"
           else
-            CONFIG_STATUS="Recovered build-critical config fragment over i386_defconfig (candidate build only)"
+            CONFIG_STATUS="Recovered config fragment over i386_defconfig (candidate build only)"
           fi
           cat > "$PKG/BUILD-INFO.txt" <<EOF
           Target: PrimeOS Classic
           Kernel: $KERNEL_RELEASE
           Architecture: i686 (32-bit x86)
           USB storage-mode ID: a69c:5721
-          Expected FC Wi-Fi runtime ID in selected driver source: 368b:88df
-          Expected intermediate firmware-loader ID: a69c:8800
           Modules: aic_load_fw.ko, aic8800_fdrv.ko
           Kernel config: $CONFIG_STATUS
-          Symbol CRCs: recovered PrimeOS 4.9.194-primeos+ Module.symvers
-          Build baseline: upstream Linux v4.9.194; PrimeOS local kernel patches are not available here.
-          Important: a successful build is a candidate, not proof of runtime compatibility. Test carefully and keep the original system backup.
+          Symbol CRCs: recovered PrimeOS Module.symvers
+          Build baseline: upstream Linux v4.9.194; PrimeOS local kernel patches are unavailable.
+          A successful build is not proof of runtime compatibility; keep a system backup and test carefully.
           EOF
           cd "$PKG"
           zip -qr "$GITHUB_WORKSPACE/primeos-aic8800-driver.zip" .
