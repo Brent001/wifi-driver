@@ -23,23 +23,33 @@ jobs:
             build-essential gcc-9 gcc-9-multilib bc bison flex git \
             libssl-dev libelf-dev libncurses-dev kmod xz-utils zip
 
-      - name: Verify required PrimeOS kernel metadata
+      - name: Verify recovered PrimeOS symbol metadata
         run: |
-          test -s kernel-metadata/primeos-config.gz
           test -s kernel-metadata/Module.symvers
+          test -s kernel-metadata/primeos-config.fragment
 
-      - name: Fetch matching upstream Linux 4.9.194 baseline
+      - name: Fetch Linux 4.9.194 build baseline
         run: |
           git clone --depth 1 --branch v4.9.194 \
             https://github.com/gregkh/linux.git kernel
 
-      - name: Prepare PrimeOS x86 kernel headers and symbol versions
+      - name: Prepare 32-bit PrimeOS kernel build tree
         shell: bash
         run: |
           set -euxo pipefail
-          gzip -dc kernel-metadata/primeos-config.gz > kernel/.config
-          cp kernel-metadata/Module.symvers kernel/Module.symvers
+          if [ -s kernel-metadata/primeos-config.gz ]; then
+            echo "Using the complete recovered PrimeOS config."
+            gzip -dc kernel-metadata/primeos-config.gz > kernel/.config
+          else
+            echo "::warning::The full /proc/config.gz is not committed. Using the recovered PrimeOS build-critical config fragment over i386_defconfig; resulting modules are candidate builds, not exact-kernel verified."
+            make -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' i386_defconfig
+            kernel/scripts/kconfig/merge_config.sh -m -O kernel kernel/.config kernel-metadata/primeos-config.fragment
+          fi
           make -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' LOCALVERSION=+ olddefconfig
+          grep -qx 'CONFIG_MODULES=y' kernel/.config
+          grep -qx 'CONFIG_MODVERSIONS=y' kernel/.config
+          grep -qx 'CONFIG_CFG80211=m' kernel/.config
+          cp kernel-metadata/Module.symvers kernel/Module.symvers
           make -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' LOCALVERSION=+ prepare modules_prepare
           cp kernel-metadata/Module.symvers kernel/Module.symvers
           KREL="$(make -s -C kernel ARCH=i386 HOSTCC=gcc-9 CC='gcc-9 -m32' LOCALVERSION=+ kernelrelease)"
@@ -47,7 +57,7 @@ jobs:
           test "$KREL" = "4.9.194-primeos+"
           echo "KERNEL_RELEASE=$KREL" >> "$GITHUB_ENV"
 
-      - name: Fetch AIC8800 driver source
+      - name: Fetch pinned AIC8800 driver source
         run: |
           git clone https://github.com/lzwjava/aic8000.git aic8800-driver
           git -C aic8800-driver checkout 2a995e3e01ddadb80e978ddf8558bbd406d0ef89
@@ -66,7 +76,7 @@ jobs:
           p.write_text(s.replace(old, new, 1))
           PY
 
-      - name: Build 32-bit AIC8800 modules against the PrimeOS kernel ABI
+      - name: Build AIC8800 kernel modules
         shell: bash
         run: |
           set -euxo pipefail
@@ -74,7 +84,9 @@ jobs:
             M="$GITHUB_WORKSPACE/aic8800-driver/drivers/aic8800" modules V=1
           test -s aic8800-driver/drivers/aic8800/aic_load_fw/aic_load_fw.ko
           test -s aic8800-driver/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko
-          for module in aic8800-driver/drivers/aic8800/aic_load_fw/aic_load_fw.ko aic8800-driver/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko; do
+          for module in \
+            aic8800-driver/drivers/aic8800/aic_load_fw/aic_load_fw.ko \
+            aic8800-driver/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko; do
             echo "=== $module ==="
             modinfo "$module"
             vermagic="$(modinfo -F vermagic "$module")"
@@ -100,10 +112,17 @@ jobs:
           mkdir -p "$MODS" "$FW"
           install -m 0644 aic8800-driver/drivers/aic8800/aic_load_fw/aic_load_fw.ko "$MODS/"
           install -m 0644 aic8800-driver/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko "$MODS/"
+          test -d aic8800-driver/fw/aic8800DC
+          find aic8800-driver/fw/aic8800DC -maxdepth 1 -type f -print -quit | grep -q .
           install -m 0644 aic8800-driver/fw/aic8800DC/* "$FW/"
           install -m 0755 aic8800-driver/aic-eject "$PKG/aic-eject"
           cp scripts/install-primeos.sh "$PKG/install-primeos.sh"
           chmod 0755 "$PKG/install-primeos.sh"
+          if [ -s kernel-metadata/primeos-config.gz ]; then
+            CONFIG_STATUS="Complete recovered /proc/config.gz"
+          else
+            CONFIG_STATUS="Recovered build-critical config fragment over i386_defconfig (candidate build only)"
+          fi
           cat > "$PKG/BUILD-INFO.txt" <<EOF
           Target: PrimeOS Classic
           Kernel: $KERNEL_RELEASE
@@ -112,8 +131,10 @@ jobs:
           Expected FC Wi-Fi runtime ID in selected driver source: 368b:88df
           Expected intermediate firmware-loader ID: a69c:8800
           Modules: aic_load_fw.ko, aic8800_fdrv.ko
-          Build baseline: upstream Linux v4.9.194 plus the exact PrimeOS config and recovered PrimeOS Module.symvers
-          Important: source baseline is not the unpublished PrimeOS kernel tree; test module loading carefully and keep the original system backup.
+          Kernel config: $CONFIG_STATUS
+          Symbol CRCs: recovered PrimeOS 4.9.194-primeos+ Module.symvers
+          Build baseline: upstream Linux v4.9.194; PrimeOS local kernel patches are not available here.
+          Important: a successful build is a candidate, not proof of runtime compatibility. Test carefully and keep the original system backup.
           EOF
           cd "$PKG"
           zip -qr "$GITHUB_WORKSPACE/primeos-aic8800-driver.zip" .

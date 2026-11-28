@@ -1,0 +1,21 @@
+# PrimeOS 4.9.194-primeos+ build-critical configuration fragment.
+# Values recovered from the supplied /proc/config.gz. The complete config is
+# retained separately as kernel-metadata/primeos-config.gz when available.
+CONFIG_X86=y
+CONFIG_X86_32=y
+CONFIG_SMP=y
+CONFIG_LOCALVERSION="-primeos"
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_MODVERSIONS=y
+CONFIG_NET=y
+CONFIG_WIRELESS=y
+CONFIG_CFG80211=m
+CONFIG_MAC80211=m
+CONFIG_WLAN=y
+CONFIG_FW_LOADER=y
+CONFIG_USB_SUPPORT=y
+CONFIG_USB=y
+CONFIG_CRYPTO=y
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_SHA256=y
