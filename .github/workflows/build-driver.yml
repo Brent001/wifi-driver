@@ -92,6 +92,23 @@ jobs:
                   raise SystemExit('Expected Linux 4.9 compatibility pattern not found: ' + old)
               s = s.replace(old, new)
           p.write_text(s)
+
+          # The pinned driver uses cfg80211 interfaces introduced after Linux 4.9.
+          p = Path('aic8800-driver/drivers/aic8800/aic8800_fdrv/rwnx_main.c')
+          s = p.read_text()
+          s = s.replace('wiphy_lock(rwnx_hw->wiphy);', '/* wiphy locking is managed by cfg80211 on Linux 4.9 */')
+          s = s.replace('wiphy_unlock(rwnx_hw->wiphy);', '/* no wiphy_unlock on Linux 4.9 */')
+          s = s.replace('timer_delete_sync(', 'del_timer_sync(')
+          s = s.replace('struct cfg80211_ap_update *info)', 'struct cfg80211_beacon_data *info)')
+          s = s.replace('&info->beacon', 'info')
+          s = s.replace('static int rwnx_cfg80211_set_monitor_channel(struct wiphy *wiphy,\n                                             struct net_device *dev,\n                                             struct cfg80211_chan_def *chandef)',
+                        'static int rwnx_cfg80211_set_monitor_channel(struct wiphy *wiphy,\n                                             struct cfg80211_chan_def *chandef)')
+          s = s.replace('static int rwnx_cfg80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx, u32 changed)',
+                        'static int rwnx_cfg80211_set_wiphy_params(struct wiphy *wiphy, u32 changed)')
+          s = s.replace('                                       int radio_idx,\n                                       enum nl80211_tx_power_setting type, int mbm)',
+                        '                                       enum nl80211_tx_power_setting type, int mbm)')
+          s = s.replace('                                        , int link_id\n', '')
+          p.write_text(s)
           PY
 
       - name: Build AIC8800 kernel modules
